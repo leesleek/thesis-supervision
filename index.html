@@ -79,7 +79,8 @@ async function boot(session){
 function renderLogin(){
   $app.innerHTML = `<div class="center card"><h2>석사논문 지도 시스템</h2>
    <p class="muted">지도교수님이 등록한 구글 계정으로 로그인하세요.</p>
-   <button class="p" id="login">구글 계정으로 로그인</button></div>`;
+   <button class="p" id="login">구글 계정으로 로그인</button>
+   <p class="muted" style="margin-top:16px"><a href="privacy.html">개인정보처리방침</a> · <a href="terms.html">서비스 이용약관</a></p></div>`;
   document.getElementById("login").onclick = () =>
     sb.auth.signInWithOAuth({ provider:"google", options:{ redirectTo: location.origin + location.pathname }});
 }
