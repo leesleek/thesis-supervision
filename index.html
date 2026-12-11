@@ -124,6 +124,19 @@ async function uploadFile(studentId, stageKey, file){
   return path;
 }
 
+/* ---------- 구글 드라이브 동기화 ---------- */
+async function driveCall(body){
+  const { data, error } = await sb.functions.invoke("drive-sync", { body });
+  if(error){
+    let msg = error.message;
+    try{ const j = await error.context.json(); msg = j.error || msg; }catch(e){}
+    throw new Error(msg);
+  }
+  return data;
+}
+// 업로드 직후 백그라운드로 드라이브에 복사 (실패해도 화면 동작에는 영향 없음, 나중에 '지금 동기화'로 재시도)
+const driveSync = (kind, id) => { driveCall({action:"sync", kind, id}).catch(()=>{}); };
+
 /* ---------- 보관기간·삭제 ---------- */
 const RETAIN_YEARS = 1; // 지도 종료 후 보관 기간(개인정보처리방침과 동일)
 function retainUntil(s){ const d=new Date(s.ended_at); d.setFullYear(d.getFullYear()+RETAIN_YEARS); return d; }
@@ -152,7 +165,13 @@ async function purgeStudent(s, force){
     const { error: e2 } = await sb.storage.from(BUCKET).remove(chunk);
     if(e2) failed += chunk.length;
   }
-  return { files: paths.length, failed };
+  // 구글 드라이브에 복사된 학생 폴더도 함께 삭제
+  let drive = "none";
+  if(s.drive_folder_id){
+    try{ const r = await driveCall({action:"remove_folder", folder_id:s.drive_folder_id}); drive = r?.result==="not_connected" ? "failed" : "deleted"; }
+    catch(e){ drive = "failed"; }
+  }
+  return { files: paths.length, failed, drive };
 }
 async function confirmPurge(s, force){
   const msg = force
@@ -162,7 +181,10 @@ async function confirmPurge(s, force){
   if(typed === null) return false;
   if(typed.trim() !== s.name){ alert("이름이 일치하지 않아 취소했습니다."); return false; }
   const r = await purgeStudent(s, force);
-  alert(r.failed ? `기록은 삭제했지만 파일 ${r.failed}개는 삭제하지 못했습니다. Supabase 대시보드의 Storage에서 확인해 주세요.` : `삭제했습니다. (파일 ${r.files}개 포함)`);
+  const warn = [];
+  if(r.failed) warn.push(`저장소 파일 ${r.failed}개는 삭제하지 못했습니다. Supabase 대시보드의 Storage에서 확인해 주세요.`);
+  if(r.drive==="failed") warn.push("구글 드라이브의 학생 폴더는 삭제하지 못했습니다. 드라이브에서 직접 삭제해 주세요.");
+  alert(warn.length ? "기록은 삭제했지만 확인이 필요합니다.\n"+warn.join("\n") : `삭제했습니다. (파일 ${r.files}개${r.drive==="deleted"?", 드라이브 폴더":""} 포함)`);
   return true;
 }
 
@@ -173,6 +195,13 @@ async function renderProf(){
   const tabs=[["dash","대시보드"],["res","자료실"]];
   const { data: students, error } = await sb.from("students").select("*, thesis_stages(*)").order("admission_year",{ascending:false}).order("name");
   if(error) return shell("석사논문 지도", tabs, `<div class="card">오류: ${esc(error.message)}</div>`);
+  const { data: drv } = await sb.rpc("drive_status");
+  const sp = new URLSearchParams(location.search);
+  if(sp.get("drive")){ // 구글 연결 후 돌아온 경우 결과 안내
+    const m = sp.get("drive"), msg = sp.get("msg") || "";
+    history.replaceState(null, "", location.pathname);
+    setTimeout(()=>alert(m==="connected" ? "구글 드라이브가 연결되었습니다. '지금 동기화'를 눌러 기존 파일도 복사하세요." : "드라이브 연결 실패: "+msg), 100);
+  }
   const rows = students.map(s=>{
     const st = [...s.thesis_stages].sort((a,b)=>a.ord-b.ord);
     const cur = st.find(x=>x.status!=="승인");
@@ -190,7 +219,13 @@ async function renderProf(){
      <div class="kpi"><b>${students.filter(s=>s.status==="passed").length}</b>심사 통과</div></div>
    <div class="card"><h2>내 차례 (피드백 대기)</h2>
      ${waitingAll.length? `<table>${waitingAll.map(({r,w})=>`<tr class="click" data-id="${r.s.id}"><td>${esc(r.s.name)}</td><td>${w.ord}. ${esc(w.name)}</td><td>${badge(w.status)}</td></tr>`).join("")}</table>`:`<span class="muted">대기 중인 제출물이 없습니다.</span>`}</div>
-   <div class="card"><h2>종료 학생 보관 현황 <span class="muted">(지도 종료 후 ${RETAIN_YEARS}년 보관, 이후 삭제)</span></h2>
+   <div class="card"><h2>구글 드라이브 동기화</h2>
+     ${drv&&drv.connected
+       ? `<div class="row"><span class="badge b-승인">연결됨</span><span>미동기화 파일 <b>${drv.pending}</b>건</span><button class="p" id="dsync">지금 동기화</button>
+          <a href="https://drive.google.com/drive/folders/${esc(drv.root_folder_id)}" target="_blank" rel="noopener">드라이브 폴더 열기</a><button class="s" id="dconn">다시 연결</button></div>`
+       : `<div class="row"><span class="badge">연결 안 됨</span><button class="p" id="dconn">구글 드라이브 연결</button></div>`}
+     <div class="muted">업로드된 논문·피드백·자료는 드라이브의 '석사논문지도(앱)' 폴더에 학생별(예: 24 야간 홍길동 / 01_서론)로 복사됩니다. 이 폴더는 원하는 위치로 옮겨도 계속 동작합니다.</div></div>
+   <div class="card"><h2>종료 학생 보관 현황<span class="muted">(지도 종료 후 ${RETAIN_YEARS}년 보관, 이후 삭제)</span></h2>
      ${(()=>{ const ended=students.filter(s=>["passed","ended"].includes(s.status)&&s.ended_at);
        if(!ended.length) return `<span class="muted">지도가 종료된 학생이 없습니다.</span>`;
        const today=new Date();
@@ -216,6 +251,27 @@ async function renderProf(){
      <label>논문 제목(선택)</label><input name="thesis_title">
      <div class="row" style="margin-top:14px"><button class="p">등록</button><button class="s" type="button" id="cx">취소</button></div></form></dialog>`);
   $app.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{view={tab:"student",id:tr.dataset.id};render();});
+  const dc = document.getElementById("dconn");
+  if(dc) dc.onclick = async()=>{
+    dc.disabled = true;
+    try{ const r = await driveCall({action:"start"}); location.href = r.url; }
+    catch(e){ alert("연결 시작 실패: "+(e.message||e)); dc.disabled = false; }
+  };
+  const ds = document.getElementById("dsync");
+  if(ds) ds.onclick = async()=>{
+    ds.disabled = true; let tot = 0, fail = 0, last = "";
+    try{
+      for(let i=0;i<40;i++){
+        ds.textContent = `동기화 중… (${tot}건 완료)`;
+        const r = await driveCall({action:"sync_all"});
+        if(r.result==="not_connected") throw new Error("드라이브가 연결되어 있지 않습니다");
+        tot += r.done; fail += r.failed; if(r.errors?.length) last = r.errors[0];
+        if(!r.remaining || r.done===0) break;
+      }
+      alert(`동기화 완료: ${tot}건 성공, ${fail}건 실패`+(last?`\n(오류 예: ${last})`:""));
+    }catch(e){ alert("동기화 실패: "+(e.message||e)); }
+    render();
+  };
   $app.querySelectorAll(".purge").forEach(b=>b.onclick=async()=>{
     const s=students.find(x=>x.id===b.dataset.id); b.disabled=true;
     try{ await confirmPurge(s,false); }catch(e){ alert("삭제 실패: "+(e.message||e)); }
@@ -291,14 +347,16 @@ function bindStage(s, isProf){
       const body=q(".fbtext").value.trim(), f=q(".fbfile").files[0];
       if(!body && !f) throw new Error("피드백 내용이나 파일을 입력하세요");
       let path=null; if(f) path=await uploadFile(s.id, "fb_"+sid, f);
-      const {error}=await sb.from("feedback").insert({stage_id:sid,author_id:me.id,body:body||null,file_name:f?f.name:null,storage_path:path});
+      const {data:row,error}=await sb.from("feedback").insert({stage_id:sid,author_id:me.id,body:body||null,file_name:f?f.name:null,storage_path:path}).select("id").single();
       if(error) throw error;
+      if(path) driveSync("feedback", row.id);
     });
     on(".ssub", async()=>{
       const f=q(".subfile").files[0]; if(!f) throw new Error("파일을 선택하세요");
       const path=await uploadFile(s.id, sid, f);
-      const {error}=await sb.from("submissions").insert({stage_id:sid,file_name:f.name,storage_path:path,note:q(".subnote").value||null,uploaded_by:me.id});
+      const {data:row,error}=await sb.from("submissions").insert({stage_id:sid,file_name:f.name,storage_path:path,note:q(".subnote").value||null,uploaded_by:me.id}).select("id").single();
       if(error) throw error;
+      driveSync("submission", row.id);
     });
   });
 }
@@ -359,6 +417,10 @@ async function renderResources(){
     if(!confirm(`"${r.title}" 자료를 삭제할까요? 되돌릴 수 없습니다.`)) return;
     b.disabled=true;
     try{
+      if(r.drive_file_id){ // 구글 드라이브 사본 먼저 삭제
+        try{ const rr = await driveCall({action:"remove_item", id:r.id}); if(rr?.result==="not_connected") throw new Error("드라이브 연결이 끊겨 있습니다"); }
+        catch(e){ if(!confirm(`구글 드라이브의 사본을 삭제하지 못했습니다. (${e.message||e})\n앱에서만 삭제하고 드라이브 파일은 남길까요?`)) throw new Error("취소됨"); }
+      }
       if(r.storage_path){
         const { data, error } = await sb.storage.from(BUCKET).remove([r.storage_path]);
         if(error) throw error;
@@ -378,8 +440,10 @@ async function renderResources(){
       if(!title) throw new Error("제목을 입력하세요"); if(!url&&!f) throw new Error("링크나 파일 중 하나는 필요합니다");
       const target = isProf ? (document.getElementById("rto").value||null) : myStudent.id;
       let path=null; if(f){ if(!target && isProf){ /* 전체 공유 파일은 교수 폴더에 보관 */ } path=await uploadFile(target||"shared", "res", f); }
-      const {error}=await sb.from("resources").insert({title,url:url||null,file_name:f?f.name:null,storage_path:path,tag:document.getElementById("rtag").value||null,student_id:target,created_by:me.id});
-      if(error) throw error; render();
+      const {data:row,error}=await sb.from("resources").insert({title,url:url||null,file_name:f?f.name:null,storage_path:path,tag:document.getElementById("rtag").value||null,student_id:target,created_by:me.id}).select("id").single();
+      if(error) throw error;
+      if(path) driveSync("resource", row.id);
+      render();
     }catch(err){ alert("오류: "+(err.message||err)); b.disabled=false; }
   };
 }
