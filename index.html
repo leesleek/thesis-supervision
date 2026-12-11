@@ -105,14 +105,14 @@ const PREF_KINDS = {
     ["message","학생이 메시지를 보냈을 때"],
     ["resource","학생이 자료실에 자료를 올렸을 때"],
     ["due_changed","학생이 단계 기한을 변경했을 때"],
-    ["stage_edit","학생이 단계 명칭·업무 내용을 수정했을 때"],
+    ["stage_edit","학생이 단계 명칭·기한·업무 내용을 수정했을 때"],
     ["digest","매일 아침 요약 (피드백 대기, 기한 지연, 3일 이내 마감)"]],
   student: [
     ["feedback","교수님의 피드백이 도착했을 때"],
     ["approval","단계가 승인되었을 때"],
     ["message","교수님이 메시지를 보냈을 때"],
     ["resource","교수님이 자료를 공유했을 때"],
-    ["stage_edit","교수님이 단계 명칭·업무 내용을 수정했을 때"],
+    ["stage_edit","교수님이 단계 명칭·기한·업무 내용을 수정했을 때"],
     ["due_reminder","기한 알림 (3일 전, 당일, 지연 시)"]],
 };
 async function renderPrefs(){
@@ -414,7 +414,7 @@ function openStageSettings(st, isProf){
     <label>업무 내용 <span class="muted">(교수님과 학생 모두 수정할 수 있습니다)</span></label>
     <textarea id="g_t" style="min-height:140px" placeholder="이 단계에서 할 일, 준비물, 참고사항 등을 적어 주세요">${esc(st.task_note||"")}</textarea>
     <div class="muted" id="g_m">${st.task_updated_at?`마지막 수정: ${esc(st.task_updated_label||"")} · ${fmtDT(st.task_updated_at)}`:""}</div>
-    <div class="muted" style="margin-top:6px">저장하면 상대방(${isProf?"학생":"교수님"})에게 이메일 알림이 갑니다. 알림은 '알림 설정'에서 끌 수 있습니다.</div>
+    <div class="muted" style="margin-top:6px">저장하면 상대방(${isProf?"학생":"교수님"})에게 변경 내용을 모은 이메일 한 통이 갑니다. 알림은 '알림 설정'에서 끌 수 있습니다.</div>
     <div class="row" style="margin-top:14px"><button class="p" type="button" id="g_s">저장</button><button class="s" type="button" id="g_c">닫기</button></div></form>`;
   document.body.appendChild(d); d.showModal();
   const close = ()=>{ d.close(); d.remove(); };
@@ -426,24 +426,16 @@ function openStageSettings(st, isProf){
     const btn = e.target, v = id=>d.querySelector(id).value;
     const name = v("#g_n").trim(), due = v("#g_d"), lbl = v("#g_l").trim(), note = v("#g_t");
     if(!name){ alert("단계 명칭을 입력하세요."); return; }
+    const setName = name !== cur.name, setDue = due !== cur.due || lbl !== cur.lbl, setNote = note.trim() !== cur.note.trim();
+    if(!setName && !setDue && !setNote){ close(); if(changed) render(); return; }
     btn.disabled = true;
-    try{
-      if(name !== cur.name){
-        const { error } = await sb.rpc("set_stage_name", { p_stage: st.id, p_name: name });
-        if(error) throw error; cur.name = name; changed = true;
-      }
-      if(due !== cur.due || lbl !== cur.lbl){
-        const { error } = await sb.rpc("set_stage_due", { p_stage: st.id, p_due: due||null, p_label: lbl||null });
-        if(error) throw error; cur.due = due; cur.lbl = lbl; changed = true;
-      }
-      if(note.trim() !== cur.note.trim()){
-        const { data, error } = await sb.rpc("set_stage_task", { p_stage: st.id, p_note: note, p_expected: cur.ts });
-        if(error) throw new Error(error.message+"\n작성하던 내용은 이 창에 그대로 남아 있습니다. 복사해 둔 뒤 닫고 새로고침해서 다시 저장하세요.");
-        cur.note = note; cur.ts = data; changed = true;
-      }
-    }catch(err){
+    // 한 번의 서버 호출로 모두 저장(하나라도 실패하면 전부 취소) → 알림 메일도 한 통
+    const { error } = await sb.rpc("save_stage_settings", { p_stage: st.id,
+      p_set_name: setName, p_name: name, p_set_due: setDue, p_due: due||null, p_label: lbl||null,
+      p_set_note: setNote, p_note: note, p_expected: cur.ts });
+    if(error){
       btn.disabled = false;
-      alert("저장하지 못했습니다: "+(err.message||err)+(changed?"\n(앞 항목은 이미 저장되었습니다.)":""));
+      alert("저장하지 못했습니다: "+error.message+(setNote?"\n작성하던 내용은 이 창에 그대로 남아 있습니다. 복사해 둔 뒤 닫고 새로고침해서 다시 저장하세요.":""));
       return;
     }
     close(); render();
