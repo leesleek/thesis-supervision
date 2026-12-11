@@ -372,6 +372,7 @@ function stageCard(st, subs, fbs, isProf){
     <b>${st.ord}. ${esc(st.name)}</b>${badge(st.status)}
     <span class="muted">기한 ${esc(st.due_date||st.due_label||"미정")}${st.due_date&&st.status!=="승인"&&d<0?` <span class="late">(D+${-d} 지연)</span>`:""}${st.completed_at?` · 완료 ${esc(st.completed_at)}`:""}</span></summary>
    <div class="body">
+    ${isProf?`<div class="row"><span class="muted">단계 명칭</span><input class="sname" maxlength="60" value="${esc(st.name)}" style="flex:1"><button class="s srename">명칭 저장</button></div>`:""}
     ${(isProf||st.status!=="승인")?`<div class="row"><span class="muted">예상 기한</span><input type="date" class="due" value="${esc(st.due_date||"")}"><input class="lbl" placeholder="표시 라벨(예: 8월 초)" value="${esc(st.due_label||"")}"><button class="s sdue">일정 저장</button></div>`:""}
     <h3>업무 내용 <span class="muted" style="font-weight:normal">(교수님과 학생 모두 수정할 수 있습니다)</span></h3>
     ${(isProf||st.status!=="승인")
@@ -394,6 +395,16 @@ function bindStage(s, isProf){
     const sid=el.dataset.stage, q=c=>el.querySelector(c);
     const on=(c,fn)=>{const b=q(c); if(b) b.onclick=async()=>{ b.disabled=true; try{await fn();}catch(e){alert("오류: "+(e.message||e));} b.disabled=false; render(); };};
     // 업무 내용 저장: 실패해도 화면을 다시 그리지 않아 작성하던 글이 사라지지 않게 함
+    const rb = q(".srename");
+    if(rb) rb.onclick = async()=>{
+      const nm = q(".sname").value.trim();
+      if(!nm){ alert("단계 명칭을 입력하세요."); return; }
+      rb.disabled = true;
+      const { error } = await sb.from("thesis_stages").update({ name: nm }).eq("id", sid);
+      rb.disabled = false;
+      if(error){ alert("저장하지 못했습니다: "+error.message); return; }
+      render();
+    };
     const tb = q(".stask");
     if(tb) tb.onclick = async()=>{
       tb.disabled = true;
