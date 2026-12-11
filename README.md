@@ -1,2 +1,7 @@
-# thesis-supervision
-석사논문지도 시스템
+# 석사논문 지도 시스템
+
+석사학위 논문 지도(단계별 제출 → 피드백 → 승인)를 관리하는 웹앱입니다.
+
+- 화면: 정적 웹앱 (`index.html`, `vendor/supabase.js`)
+- 백엔드: Supabase (인증, DB, 파일 저장소)
+- 학생 데이터와 논문 파일은 이 저장소가 아니라 Supabase에 저장됩니다.
