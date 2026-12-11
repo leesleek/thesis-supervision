@@ -325,7 +325,7 @@ function stageCard(st, subs, fbs, isProf){
     <b>${st.ord}. ${esc(st.name)}</b>${badge(st.status)}
     <span class="muted">기한 ${esc(st.due_date||st.due_label||"미정")}${st.due_date&&st.status!=="승인"&&d<0?` <span class="late">(D+${-d} 지연)</span>`:""}${st.completed_at?` · 완료 ${esc(st.completed_at)}`:""}</span></summary>
    <div class="body">
-    ${isProf?`<div class="row"><span class="muted">예상 기한</span><input type="date" class="due" value="${esc(st.due_date||"")}"><input class="lbl" placeholder="표시 라벨(예: 8월 초)" value="${esc(st.due_label||"")}"><button class="s sdue">일정 저장</button></div>`:""}
+    ${(isProf||st.status!=="승인")?`<div class="row"><span class="muted">예상 기한</span><input type="date" class="due" value="${esc(st.due_date||"")}"><input class="lbl" placeholder="표시 라벨(예: 8월 초)" value="${esc(st.due_label||"")}"><button class="s sdue">일정 저장</button></div>`:""}
     <h3>제출 파일</h3>
     ${subs.length? subs.map(x=>`<div class="item">v${x.round} · ${dlLink(x.storage_path, x.file_name, esc(x.file_name))} <span class="muted">${fmtDT(x.created_at)}</span>${x.note?`<div class="muted">${esc(x.note)}</div>`:""}</div>`).join(""):`<div class="muted">아직 제출된 파일이 없습니다.</div>`}
     <h3>교수 피드백</h3>
@@ -340,7 +340,7 @@ function bindStage(s, isProf){
   $app.querySelectorAll(".stage").forEach(el=>{
     const sid=el.dataset.stage, q=c=>el.querySelector(c);
     const on=(c,fn)=>{const b=q(c); if(b) b.onclick=async()=>{ b.disabled=true; try{await fn();}catch(e){alert("오류: "+(e.message||e));} b.disabled=false; render(); };};
-    on(".sdue", async()=>{ const {error}=await sb.from("thesis_stages").update({due_date:q(".due").value||null,due_label:q(".lbl").value||null}).eq("id",sid); if(error) throw error; });
+    on(".sdue", async()=>{ const {error}=await sb.rpc("set_stage_due",{p_stage:sid,p_due:q(".due").value||null,p_label:q(".lbl").value||null}); if(error) throw error; });
     on(".sap", async()=>{ if(!confirm("이 단계를 승인하고 다음 단계로 넘길까요?")) throw new Error("취소됨"); const {error}=await sb.from("thesis_stages").update({status:"승인"}).eq("id",sid); if(error) throw error; });
     on(".sun", async()=>{ const {error}=await sb.from("thesis_stages").update({status:"진행중",completed_at:null}).eq("id",sid); if(error) throw error; });
     on(".sfb", async()=>{
