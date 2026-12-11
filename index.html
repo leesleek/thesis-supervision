@@ -115,6 +115,48 @@ async function uploadFile(studentId, stageKey, file){
   return path;
 }
 
+/* ---------- 보관기간·삭제 ---------- */
+const RETAIN_YEARS = 1; // 지도 종료 후 보관 기간(개인정보처리방침과 동일)
+function retainUntil(s){ const d=new Date(s.ended_at); d.setFullYear(d.getFullYear()+RETAIN_YEARS); return d; }
+const ymd = d => d.toISOString().slice(0,10);
+async function listAllFiles(prefix){
+  const out=[]; const { data } = await sb.storage.from(BUCKET).list(prefix,{limit:1000});
+  for(const it of data||[]){ if(it.id===null) out.push(...await listAllFiles(prefix+"/"+it.name)); else out.push(prefix+"/"+it.name); }
+  return out;
+}
+// DB 기록(학생·단계·제출·피드백·메시지·로그인 계정)과 저장소 파일을 함께 삭제
+async function purgeStudent(s, force){
+  const { data: stg } = await sb.from("thesis_stages").select("id").eq("student_id", s.id);
+  const ids = (stg||[]).map(x=>x.id);
+  const none = Promise.resolve({data:[]});
+  const [a,b,c,f] = await Promise.all([
+    ids.length? sb.from("submissions").select("storage_path").in("stage_id", ids) : none,
+    ids.length? sb.from("feedback").select("storage_path").in("stage_id", ids) : none,
+    sb.from("resources").select("storage_path").eq("student_id", s.id),
+    listAllFiles(s.id)]);
+  const paths = [...new Set([...(a.data||[]),...(b.data||[]),...(c.data||[])].map(x=>x.storage_path).filter(Boolean).concat(f))];
+  const { error } = await sb.rpc("purge_student", { p_student: s.id, p_force: !!force });
+  if(error) throw error;
+  let failed = 0;
+  for(let i=0;i<paths.length;i+=100){
+    const chunk = paths.slice(i,i+100);
+    const { error: e2 } = await sb.storage.from(BUCKET).remove(chunk);
+    if(e2) failed += chunk.length;
+  }
+  return { files: paths.length, failed };
+}
+async function confirmPurge(s, force){
+  const msg = force
+    ? `【즉시 삭제】 ${s.name} 학생의 모든 기록과 파일, 로그인 계정을 영구 삭제합니다. 되돌릴 수 없습니다.\n(삭제 요청 등 보관기간 전 삭제용)\n\n확인하려면 학생 이름을 입력하세요.`
+    : `${s.name} 학생의 모든 기록과 파일, 로그인 계정을 영구 삭제합니다. 되돌릴 수 없습니다.\n\n확인하려면 학생 이름을 입력하세요.`;
+  const typed = prompt(msg);
+  if(typed === null) return false;
+  if(typed.trim() !== s.name){ alert("이름이 일치하지 않아 취소했습니다."); return false; }
+  const r = await purgeStudent(s, force);
+  alert(r.failed ? `기록은 삭제했지만 파일 ${r.failed}개는 삭제하지 못했습니다. Supabase 대시보드의 Storage에서 확인해 주세요.` : `삭제했습니다. (파일 ${r.files}개 포함)`);
+  return true;
+}
+
 /* ---------- 교수 ---------- */
 async function renderProf(){
   if(view.tab==="student") return profStudent(view.id);
@@ -139,13 +181,22 @@ async function renderProf(){
      <div class="kpi"><b>${students.filter(s=>s.status==="passed").length}</b>심사 통과</div></div>
    <div class="card"><h2>내 차례 (피드백 대기)</h2>
      ${waitingAll.length? `<table>${waitingAll.map(({r,w})=>`<tr class="click" data-id="${r.s.id}"><td>${esc(r.s.name)}</td><td>${w.ord}. ${esc(w.name)}</td><td>${badge(w.status)}</td></tr>`).join("")}</table>`:`<span class="muted">대기 중인 제출물이 없습니다.</span>`}</div>
+   <div class="card"><h2>종료 학생 보관 현황 <span class="muted">(지도 종료 후 ${RETAIN_YEARS}년 보관, 이후 삭제)</span></h2>
+     ${(()=>{ const ended=students.filter(s=>["passed","ended"].includes(s.status)&&s.ended_at);
+       if(!ended.length) return `<span class="muted">지도가 종료된 학생이 없습니다.</span>`;
+       const today=new Date();
+       return `<table><tr><th>학생</th><th>종료 구분</th><th>종료일</th><th>삭제 가능일</th><th></th></tr>${ended.map(s=>{
+         const until=retainUntil(s), ok=until<=today;
+         return `<tr><td><b>${esc(s.name)}</b></td><td>${s.status==="passed"?"심사 통과":"지도 중단"}</td><td>${esc(s.ended_at)}</td>
+           <td>${ymd(until)} ${ok?`<span class="late">(보관기간 경과)</span>`:""}</td>
+           <td>${ok?`<button class="ok purge" style="background:var(--bad)" data-id="${s.id}">삭제</button>`:`<span class="muted">보관 중</span>`}</td></tr>`;}).join("")}</table>`; })()}</div>
    <div class="card"><div class="row"><h2 style="flex:1;margin:0">전체 학생</h2><button class="p" id="add">+ 학생 등록</button></div>
    <table><tr><th>학생</th><th>과정</th><th>현재 단계</th><th>기한</th><th>상태</th><th>진행</th></tr>
    ${rows.map(({s,cur,done,d})=>`<tr class="click" data-id="${s.id}">
      <td><b>${esc(s.name)}</b><div class="muted">${esc(s.student_no||"")}</div></td><td>${esc(s.admission_year?String(s.admission_year).slice(-2):"")} ${esc(s.track)}</td>
      <td>${s.status==="passed"?"전체 완료":cur?`${cur.ord}. ${esc(cur.name)}`:"-"}</td>
      <td>${cur&&cur.due_date?`${esc(cur.due_date)} <span class="${d<0?'late':'muted'}">(${d<0?`D+${-d}`:`D-${d}`})</span>`:(cur?.due_label?esc(cur.due_label):"-")}</td>
-     <td>${s.status==="passed"?badge("승인"):cur?badge(cur.status):""}</td><td>${done}/10</td></tr>`).join("")||`<tr><td colspan=6 class="muted">등록된 학생이 없습니다.</td></tr>`}
+     <td>${s.status==="passed"?badge("승인"):s.status==="ended"?`<span class="badge">지도 중단</span>`:cur?badge(cur.status):""}</td><td>${done}/10</td></tr>`).join("")||`<tr><td colspan=6 class="muted">등록된 학생이 없습니다.</td></tr>`}
    </table></div>
    <dialog id="dlg"><h2>학생 등록</h2><form method="dialog" id="f">
      <label>이름</label><input name="name" required>
@@ -156,6 +207,11 @@ async function renderProf(){
      <label>논문 제목(선택)</label><input name="thesis_title">
      <div class="row" style="margin-top:14px"><button class="p">등록</button><button class="s" type="button" id="cx">취소</button></div></form></dialog>`);
   $app.querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>{view={tab:"student",id:tr.dataset.id};render();});
+  $app.querySelectorAll(".purge").forEach(b=>b.onclick=async()=>{
+    const s=students.find(x=>x.id===b.dataset.id); b.disabled=true;
+    try{ await confirmPurge(s,false); }catch(e){ alert("삭제 실패: "+(e.message||e)); }
+    render();
+  });
   const dlg=document.getElementById("dlg");
   document.getElementById("add").onclick=()=>dlg.showModal();
   document.getElementById("cx").onclick=()=>dlg.close();
@@ -178,10 +234,21 @@ async function profStudent(id){
     sb.from("feedback").select("*").in("stage_id",ids).order("created_at")]);
   shell(`${s.name} (${s.admission_year?String(s.admission_year).slice(-2):""} ${s.track})`, [["dash","← 대시보드"],["res","자료실"]],
     `<div class="card"><div class="muted">학번 ${esc(s.student_no||"-")} · ${esc(s.email)}</div>
-      <div class="row"><b>논문 제목</b><input id="tt" style="flex:1" value="${esc(s.thesis_title||"")}"><button class="s" id="stt">저장</button></div></div>
+      <div class="row"><b>논문 제목</b><input id="tt" style="flex:1" value="${esc(s.thesis_title||"")}"><button class="s" id="stt">저장</button></div>
+      <div class="row" style="margin-top:10px"><b>지도 상태</b>
+        <span>${s.status==="active"?"지도 중":s.status==="passed"?"심사 통과":"지도 중단"}${s.ended_at?` · 종료일 ${esc(s.ended_at)} (삭제 가능일 ${ymd(retainUntil(s))})`:""}</span>
+        ${s.status==="active"?`<button class="s" id="send">지도 종료(중단)</button>`:s.status==="ended"?`<button class="s" id="sresume">지도 재개</button>`:""}
+        <button class="s" id="spurge" style="color:var(--bad)">자료 즉시 삭제</button></div></div>
      ${stages.map(st=>stageCard(st, subs.filter(x=>x.stage_id===st.id), fbs.filter(x=>x.stage_id===st.id), true)).join("")}
      ${msgBox(msgs)}`);
   document.getElementById("stt").onclick=async()=>{await sb.from("students").update({thesis_title:document.getElementById("tt").value}).eq("id",id);alert("저장됨");};
+  const setStatus=async st=>{ const {error}=await sb.from("students").update({status:st}).eq("id",id); if(error) alert(error.message); render(); };
+  const be=document.getElementById("send"); if(be) be.onclick=()=>{ if(confirm("이 학생의 지도를 종료(중단)할까요? 종료일이 오늘로 기록되고, 1년 뒤 삭제 대상이 됩니다.")) setStatus("ended"); };
+  const br=document.getElementById("sresume"); if(br) br.onclick=()=>{ if(confirm("지도를 재개할까요? 종료일이 지워집니다.")) setStatus("active"); };
+  document.getElementById("spurge").onclick=async()=>{
+    try{ if(await confirmPurge(s,true)){ view={tab:"dash"}; } }catch(e){ alert("삭제 실패: "+(e.message||e)); }
+    render();
+  };
   bindStage(s, true);
   bindMsg(s.id);
 }
