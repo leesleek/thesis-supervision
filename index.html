@@ -396,6 +396,52 @@ async function renderStudent(){
 }
 
 /* ---------- 자료실 ---------- */
+// 자료 수정창: 제목·태그·링크 수정, 파일 교체(드라이브 사본도 함께 교체)
+function openResEdit(r){
+  const d = document.createElement("dialog");
+  d.innerHTML = `<h2>자료 수정</h2><form method="dialog">
+    <label>제목</label><input id="e_t" value="${esc(r.title)}">
+    <label>태그</label><input id="e_g" value="${esc(r.tag||"")}">
+    <label>링크 (선택)</label><input id="e_u" value="${esc(r.url||"")}">
+    <label>파일 ${r.file_name?`(현재: ${esc(r.file_name)})`:"(없음)"} — 바꾸려면 새 파일을 선택하세요</label><input type="file" id="e_f">
+    <div class="row" style="margin-top:14px"><button class="p" type="button" id="e_s">저장</button><button class="s" type="button" id="e_c">취소</button></div></form>`;
+  document.body.appendChild(d); d.showModal();
+  const close = () => { d.close(); d.remove(); };
+  d.querySelector("#e_c").onclick = close;
+  d.addEventListener("cancel", () => d.remove());
+  d.querySelector("#e_s").onclick = async e => {
+    const btn = e.target; btn.disabled = true;
+    let newPath = null;
+    try{
+      const title = d.querySelector("#e_t").value.trim(), tag = d.querySelector("#e_g").value, url = d.querySelector("#e_u").value;
+      const f = d.querySelector("#e_f").files[0];
+      if(!title) throw new Error("제목을 입력하세요");
+      if(f) newPath = await uploadFile(r.student_id || "shared", "res", f);
+      const { error: e1 } = await sb.rpc("update_resource", { p_id: r.id, p_title: title, p_tag: tag, p_url: url });
+      if(e1) throw e1;
+      if(f){
+        if(r.drive_file_id){ // 이전 드라이브 사본 삭제 (새 파일은 교체 후 다시 복사)
+          try{ const rr = await driveCall({action:"remove_item", id:r.id}); if(rr?.result==="not_connected") throw new Error("드라이브 연결이 끊겨 있습니다"); }
+          catch(err){
+            if(!confirm(`구글 드라이브의 이전 사본을 삭제하지 못했습니다. (${err.message||err})\n그래도 파일을 교체할까요? (이전 사본은 드라이브에 남습니다)`)){
+              await sb.storage.from(BUCKET).remove([newPath]); newPath = null;
+              alert("제목·태그·링크는 저장했고, 파일 교체는 취소했습니다."); close(); render(); return;
+            }
+          }
+        }
+        const { data: oldPath, error: e2 } = await sb.rpc("replace_resource_file", { p_id: r.id, p_file_name: f.name, p_storage_path: newPath });
+        if(e2) throw e2;
+        newPath = null; // 교체 성공: 새 파일은 사용 중
+        if(oldPath) await sb.storage.from(BUCKET).remove([oldPath]);
+        driveSync("resource", r.id);
+      }
+      close(); render();
+    }catch(err){
+      if(newPath) await sb.storage.from(BUCKET).remove([newPath]);
+      alert("수정 실패: "+(err.message||err)); btn.disabled = false;
+    }
+  };
+}
 async function renderResources(){
   const isProf = me.role==="professor";
   const tabs = isProf? [["dash","대시보드"],["res","자료실"]] : [["dash","진행 현황"],["res","자료실"]];
@@ -411,7 +457,10 @@ async function renderResources(){
     <table><tr><th>제목</th><th>태그</th><th>대상</th><th>일시</th><th></th></tr>
     ${(res||[]).map(r=>`<tr><td>${r.storage_path?dlLink(r.storage_path, r.file_name||r.title, "📎 "+esc(r.title)):""}${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">🔗 ${esc(r.title)}</a>`:""}${!r.url&&!r.storage_path?esc(r.title):""}</td>
       <td>${esc(r.tag||"")}</td><td>${r.student_id?esc(r.students?.name||""):"전체"}</td><td class="muted">${fmtDT(r.created_at)}</td>
-      <td>${isProf||r.created_by===me.id?`<button class="s rdel" data-id="${r.id}" style="color:var(--bad)">삭제</button>`:""}</td></tr>`).join("")||`<tr><td colspan=5 class="muted">자료가 없습니다.</td></tr>`}</table></div>`);
+      <td style="white-space:nowrap">${isProf||r.created_by===me.id?`<button class="s redit" data-id="${r.id}">수정</button> <button class="s rdel" data-id="${r.id}" style="color:var(--bad)">삭제</button>`:""}</td></tr>`).join("")||`<tr><td colspan=5 class="muted">자료가 없습니다.</td></tr>`}</table></div>`);
+  $app.querySelectorAll(".redit").forEach(b=>b.onclick=()=>{
+    const r=(res||[]).find(x=>x.id===b.dataset.id); if(r) openResEdit(r);
+  });
   $app.querySelectorAll(".rdel").forEach(b=>b.onclick=async()=>{
     const r=(res||[]).find(x=>x.id===b.dataset.id); if(!r) return;
     if(!confirm(`"${r.title}" 자료를 삭제할까요? 되돌릴 수 없습니다.`)) return;
