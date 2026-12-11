@@ -373,6 +373,12 @@ function stageCard(st, subs, fbs, isProf){
     <span class="muted">기한 ${esc(st.due_date||st.due_label||"미정")}${st.due_date&&st.status!=="승인"&&d<0?` <span class="late">(D+${-d} 지연)</span>`:""}${st.completed_at?` · 완료 ${esc(st.completed_at)}`:""}</span></summary>
    <div class="body">
     ${(isProf||st.status!=="승인")?`<div class="row"><span class="muted">예상 기한</span><input type="date" class="due" value="${esc(st.due_date||"")}"><input class="lbl" placeholder="표시 라벨(예: 8월 초)" value="${esc(st.due_label||"")}"><button class="s sdue">일정 저장</button></div>`:""}
+    <h3>업무 내용 <span class="muted" style="font-weight:normal">(교수님과 학생 모두 수정할 수 있습니다)</span></h3>
+    ${(isProf||st.status!=="승인")
+      ? `<textarea class="tnote" data-ts="${esc(st.task_updated_at||"")}" placeholder="이 단계에서 할 일, 준비물, 참고사항 등을 적어 주세요" style="min-height:90px">${esc(st.task_note||"")}</textarea>
+         <div class="row"><button class="s stask">업무 내용 저장</button><span class="muted tmeta">${st.task_updated_at?`마지막 수정: ${esc(st.task_updated_label||"")} · ${fmtDT(st.task_updated_at)}`:"아직 작성된 내용이 없습니다"}</span></div>`
+      : `<div class="item">${st.task_note?esc(st.task_note).replace(/\n/g,"<br>"):`<span class="muted">작성된 내용이 없습니다.</span>`}</div>
+         <div class="muted">승인이 끝난 단계는 교수님만 수정할 수 있습니다.${st.task_updated_at?` (마지막 수정: ${esc(st.task_updated_label||"")} · ${fmtDT(st.task_updated_at)})`:""}</div>`}
     <h3>제출 파일</h3>
     ${subs.length? subs.map(x=>`<div class="item">v${x.round} · ${dlLink(x.storage_path, x.file_name, esc(x.file_name))} <span class="muted">${fmtDT(x.created_at)}</span>${x.note?`<div class="muted">${esc(x.note)}</div>`:""}</div>`).join(""):`<div class="muted">아직 제출된 파일이 없습니다.</div>`}
     <h3>교수 피드백</h3>
@@ -387,6 +393,18 @@ function bindStage(s, isProf){
   $app.querySelectorAll(".stage").forEach(el=>{
     const sid=el.dataset.stage, q=c=>el.querySelector(c);
     const on=(c,fn)=>{const b=q(c); if(b) b.onclick=async()=>{ b.disabled=true; try{await fn();}catch(e){alert("오류: "+(e.message||e));} b.disabled=false; render(); };};
+    // 업무 내용 저장: 실패해도 화면을 다시 그리지 않아 작성하던 글이 사라지지 않게 함
+    const tb = q(".stask");
+    if(tb) tb.onclick = async()=>{
+      tb.disabled = true;
+      const area = q(".tnote");
+      const { data, error } = await sb.rpc("set_stage_task", { p_stage: sid, p_note: area.value, p_expected: area.dataset.ts || null });
+      tb.disabled = false;
+      if(error){ alert("저장하지 못했습니다: "+error.message+"\n작성하던 내용은 화면에 그대로 남아 있습니다. 내용을 복사해 둔 뒤 새로고침해서 다시 저장하세요."); return; }
+      area.dataset.ts = data;
+      q(".tmeta").textContent = `마지막 수정: ${me.role==="professor"?"교수님":(myStudent?.name||"나")} · ${fmtDT(new Date().toISOString())}`;
+      alert("저장했습니다.");
+    };
     on(".sdue", async()=>{ const {error}=await sb.rpc("set_stage_due",{p_stage:sid,p_due:q(".due").value||null,p_label:q(".lbl").value||null}); if(error) throw error; });
     on(".sap", async()=>{ if(!confirm("이 단계를 승인하고 다음 단계로 넘길까요?")) throw new Error("취소됨"); const {error}=await sb.from("thesis_stages").update({status:"승인"}).eq("id",sid); if(error) throw error; });
     on(".sun", async()=>{ const {error}=await sb.from("thesis_stages").update({status:"진행중",completed_at:null}).eq("id",sid); if(error) throw error; });
