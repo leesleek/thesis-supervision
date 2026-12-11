@@ -90,12 +90,59 @@ const logout = () => sb.auth.signOut();
 function shell(title, tabs, content){
   $app.innerHTML = `<header><h1>${esc(title)}</h1>
    ${tabs.map(t=>`<button class="${view.tab===t[0]?'on':''}" data-tab="${t[0]}">${t[1]}</button>`).join("")}
-   <span class="muted" style="color:#dfe3ff">${esc(me.name||me.email)}</span><button id="lo">로그아웃</button></header>
+   <span class="muted" style="color:#dfe3ff">${esc(me.name||me.email)}</span>
+   <button id="pf" class="${view.tab==='prefs'?'on':''}">알림 설정</button><button id="lo">로그아웃</button></header>
    <main>${content}</main>`;
   $app.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{view={tab:b.dataset.tab};render();});
+  document.getElementById("pf").onclick = ()=>{ view={tab:"prefs"}; render(); };
   document.getElementById("lo").onclick = logout;
 }
+
+/* ---------- 이메일 알림 설정 ---------- */
+const PREF_KINDS = {
+  professor: [
+    ["submission","학생이 파일을 제출했을 때"],
+    ["message","학생이 메시지를 보냈을 때"],
+    ["resource","학생이 자료실에 자료를 올렸을 때"],
+    ["due_changed","학생이 단계 기한을 변경했을 때"],
+    ["digest","매일 아침 요약 (피드백 대기, 기한 지연, 3일 이내 마감)"]],
+  student: [
+    ["feedback","교수님의 피드백이 도착했을 때"],
+    ["approval","단계가 승인되었을 때"],
+    ["message","교수님이 메시지를 보냈을 때"],
+    ["resource","교수님이 자료를 공유했을 때"],
+    ["due_reminder","기한 알림 (3일 전, 당일, 지연 시)"]],
+};
+async function renderPrefs(){
+  const kinds = PREF_KINDS[me.role==="professor"?"professor":"student"];
+  const { data: disabled, error } = await sb.rpc("get_email_prefs");
+  const off = new Set(disabled||[]);
+  let stat = null;
+  if(me.role==="professor"){ const r = await sb.rpc("email_status"); stat = r.data; }
+  shell(me.role==="professor"?"석사논문 지도":"내 논문 진행",
+    me.role==="professor"?[["dash","대시보드"],["res","자료실"]]:[["dash","진행 현황"],["res","자료실"]],
+   `<div class="card"><h2>이메일 알림 설정</h2>
+     <p class="muted">${esc(me.email)} 주소로 받습니다. 메일에는 논문 파일이나 메시지 내용을 담지 않고, 앱으로 안내만 합니다.</p>
+     ${error?`<p class="late">${esc(error.message)}</p>`:""}
+     ${kinds.map(([k,label])=>`<label style="display:block;padding:8px 0;border-bottom:1px dashed var(--line)"><input type="checkbox" class="pk" data-k="${k}" ${off.has(k)?"":"checked"}> ${esc(label)}</label>`).join("")}
+     <div class="row" style="margin-top:12px"><button class="p" id="psave">저장</button><button class="s" id="pback">돌아가기</button></div></div>
+    ${stat?`<div class="card"><h2>발송 상태</h2>
+      <div class="row"><span>대기 <b>${stat.pending}</b>건</span><span>실패 <b class="${stat.failed?'late':''}">${stat.failed}</b>건</span>
+        <span class="muted">마지막 발송: ${stat.last_sent_at?fmtDT(stat.last_sent_at):"없음"}</span></div>
+      ${stat.last_error?`<div class="muted late">최근 오류: ${esc(stat.last_error)}</div>`:""}
+      <div class="row"><button class="s" id="ptest">테스트 메일 보내기</button><span class="muted">내 주소로 1통을 보냅니다. 1분 안에 도착하지 않으면 위 오류를 확인하세요.</span></div></div>`:""}`);
+  document.getElementById("pback").onclick = ()=>{ view={tab:"dash"}; render(); };
+  document.getElementById("psave").onclick = async e=>{
+    const b=e.target; b.disabled=true;
+    const disabledNow=[...$app.querySelectorAll(".pk")].filter(c=>!c.checked).map(c=>c.dataset.k);
+    const { error: e2 } = await sb.rpc("set_email_prefs",{p_disabled:disabledNow});
+    b.disabled=false; alert(e2?("저장 실패: "+e2.message):"저장했습니다.");
+  };
+  const pt=document.getElementById("ptest");
+  if(pt) pt.onclick=async()=>{ pt.disabled=true; const {error:e3}=await sb.rpc("send_test_email"); alert(e3?("실패: "+e3.message):"테스트 메일을 대기열에 넣었습니다. 잠시 뒤 받은편지함(스팸함 포함)을 확인하세요."); pt.disabled=false; };
+}
 function render(){
+  if(view.tab==="prefs") return renderPrefs();
   if(me.role==="professor") return renderProf();
   if(!myStudent) return shell("석사논문 지도 시스템", [], `<div class="card"><h2>등록되지 않은 계정입니다</h2>
     <p>${esc(me.email)} 계정은 아직 지도 학생으로 등록되지 않았습니다. 지도교수님께 이 구글 계정 주소로 등록을 요청하세요.</p></div>`);
