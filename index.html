@@ -105,12 +105,14 @@ const PREF_KINDS = {
     ["message","학생이 메시지를 보냈을 때"],
     ["resource","학생이 자료실에 자료를 올렸을 때"],
     ["due_changed","학생이 단계 기한을 변경했을 때"],
+    ["stage_edit","학생이 단계 명칭·업무 내용을 수정했을 때"],
     ["digest","매일 아침 요약 (피드백 대기, 기한 지연, 3일 이내 마감)"]],
   student: [
     ["feedback","교수님의 피드백이 도착했을 때"],
     ["approval","단계가 승인되었을 때"],
     ["message","교수님이 메시지를 보냈을 때"],
     ["resource","교수님이 자료를 공유했을 때"],
+    ["stage_edit","교수님이 단계 명칭·업무 내용을 수정했을 때"],
     ["due_reminder","기한 알림 (3일 전, 당일, 지연 시)"]],
 };
 async function renderPrefs(){
@@ -345,41 +347,54 @@ async function profStudent(id){
     sb.from("submissions").select("*").in("stage_id",ids).order("round"),
     sb.from("feedback").select("*").in("stage_id",ids).order("created_at")]);
   shell(`${s.name} (${s.admission_year?String(s.admission_year).slice(-2):""} ${s.track})`, [["dash","← 대시보드"],["res","자료실"]],
-    `<div class="card"><div class="muted">학번 ${esc(s.student_no||"-")} · ${esc(s.email)}</div>
-      <div class="row"><b>논문 제목</b><input id="tt" style="flex:1" value="${esc(s.thesis_title||"")}"><button class="s" id="stt">저장</button></div>
-      <div class="row" style="margin-top:10px"><b>지도 상태</b>
-        <span>${s.status==="active"?"지도 중":s.status==="passed"?"심사 통과":"지도 중단"}${s.ended_at?` · 종료일 ${esc(s.ended_at)} (삭제 가능일 ${ymd(retainUntil(s))})`:""}</span>
-        ${s.status==="active"?`<button class="s" id="send">지도 종료(중단)</button>`:s.status==="ended"?`<button class="s" id="sresume">지도 재개</button>`:""}
-        <button class="s" id="spurge" style="color:var(--bad)">자료 즉시 삭제</button></div></div>
-     ${stages.map(st=>stageCard(st, subs.filter(x=>x.stage_id===st.id), fbs.filter(x=>x.stage_id===st.id), true)).join("")}
+    `<div class="card"><div class="row"><div style="flex:1"><div class="muted">학번 ${esc(s.student_no||"-")} · ${esc(s.email)}</div>
+        <div style="margin-top:4px"><b>${esc(s.thesis_title||"논문 제목 미정")}</b></div>
+        <div class="muted" style="margin-top:4px">${s.status==="active"?"지도 중":s.status==="passed"?"심사 통과":"지도 중단"}${s.ended_at?` · 종료일 ${esc(s.ended_at)} (삭제 가능일 ${ymd(retainUntil(s))})`:""}</div></div>
+        <button class="s" id="sgear">⚙ 학생 설정</button></div></div>
+     ${stagesHtml(stages, subs, fbs, true)}
      ${msgBox(msgs)}`);
-  document.getElementById("stt").onclick=async()=>{await sb.from("students").update({thesis_title:document.getElementById("tt").value}).eq("id",id);alert("저장됨");};
-  const setStatus=async st=>{ const {error}=await sb.from("students").update({status:st}).eq("id",id); if(error) alert(error.message); render(); };
-  const be=document.getElementById("send"); if(be) be.onclick=()=>{ if(confirm("이 학생의 지도를 종료(중단)할까요? 종료일이 오늘로 기록되고, 1년 뒤 삭제 대상이 됩니다.")) setStatus("ended"); };
-  const br=document.getElementById("sresume"); if(br) br.onclick=()=>{ if(confirm("지도를 재개할까요? 종료일이 지워집니다.")) setStatus("active"); };
-  document.getElementById("spurge").onclick=async()=>{
-    try{ if(await confirmPurge(s,true)){ view={tab:"dash"}; } }catch(e){ alert("삭제 실패: "+(e.message||e)); }
-    render();
-  };
+  document.getElementById("sgear").onclick=()=>openStudentSettings(s);
   bindStage(s, true);
   bindMsg(s.id);
 }
 
+const STAGE_MAP = {};
+function openStudentSettings(s){
+  const d = document.createElement("dialog");
+  d.innerHTML = `<h2>${esc(s.name)} 학생 설정</h2><form method="dialog">
+    <label>논문 제목</label><div class="row"><input id="h_t" style="flex:1" value="${esc(s.thesis_title||"")}"><button class="s" type="button" id="h_ts">저장</button></div>
+    <label style="margin-top:12px">지도 상태</label>
+    <div class="row"><span>${s.status==="active"?"지도 중":s.status==="passed"?"심사 통과":"지도 중단"}</span>
+      ${s.status==="active"?`<button class="s" type="button" id="h_end">지도 종료(중단)</button>`:s.status==="ended"?`<button class="s" type="button" id="h_res">지도 재개</button>`:""}</div>
+    <label style="margin-top:12px">자료 삭제</label>
+    <div class="row"><button class="s" type="button" id="h_pg" style="color:var(--bad)">자료 즉시 삭제</button><span class="muted">학생 계정과 모든 자료가 삭제됩니다.</span></div>
+    <div class="row" style="margin-top:14px"><button class="s" type="button" id="h_c">닫기</button></div></form>`;
+  document.body.appendChild(d); d.showModal();
+  const close = ()=>{ d.close(); d.remove(); };
+  const $q = c=>d.querySelector(c);
+  $q("#h_c").onclick = close; d.addEventListener("cancel", ()=>d.remove());
+  $q("#h_ts").onclick = async()=>{ const {error}=await sb.from("students").update({thesis_title:$q("#h_t").value}).eq("id",s.id); if(error) return alert(error.message); close(); render(); };
+  const setStatus = async st=>{ const {error}=await sb.from("students").update({status:st}).eq("id",s.id); if(error) alert(error.message); close(); render(); };
+  const be=$q("#h_end"); if(be) be.onclick=()=>{ if(confirm("이 학생의 지도를 종료(중단)할까요? 종료일이 오늘로 기록되고, 1년 뒤 삭제 대상이 됩니다.")) setStatus("ended"); };
+  const br=$q("#h_res"); if(br) br.onclick=()=>{ if(confirm("지도를 재개할까요? 종료일이 지워집니다.")) setStatus("active"); };
+  $q("#h_pg").onclick=async()=>{
+    try{ if(await confirmPurge(s,true)){ view={tab:"dash"}; } }catch(e){ alert("삭제 실패: "+(e.message||e)); }
+    close(); render();
+  };
+}
 function stageCard(st, subs, fbs, isProf){
+  STAGE_MAP[st.id] = st;
   const d = dday(st.due_date);
   const open = ["제출됨","피드백완료"].includes(st.status) || st.status==="진행중";
+  const canEdit = isProf || st.status!=="승인";
   return `<details class="stage" ${open?"open":""} data-stage="${st.id}"><summary>
     <b>${st.ord}. ${esc(st.name)}</b>${badge(st.status)}
-    <span class="muted">기한 ${esc(st.due_date||st.due_label||"미정")}${st.due_date&&st.status!=="승인"&&d<0?` <span class="late">(D+${-d} 지연)</span>`:""}${st.completed_at?` · 완료 ${esc(st.completed_at)}`:""}</span></summary>
+    <span class="muted">기한 ${esc(st.due_date||st.due_label||"미정")}${st.due_date&&st.status!=="승인"&&d<0?` <span class="late">(D+${-d} 지연)</span>`:""}${st.completed_at?` · 완료 ${esc(st.completed_at)}`:""}</span>
+    ${canEdit?`<button type="button" class="s sset" style="margin-left:auto" title="명칭·기한·업무 내용 수정">⚙ 설정</button>`:""}</summary>
    <div class="body">
-    ${(isProf||st.status!=="승인")?`<div class="row"><span class="muted">단계 명칭</span><input class="sname" maxlength="60" value="${esc(st.name)}" style="flex:1"><button class="s srename">명칭 저장</button></div>`:""}
-    ${(isProf||st.status!=="승인")?`<div class="row"><span class="muted">예상 기한</span><input type="date" class="due" value="${esc(st.due_date||"")}"><input class="lbl" placeholder="표시 라벨(예: 8월 초)" value="${esc(st.due_label||"")}"><button class="s sdue">일정 저장</button></div>`:""}
-    <h3>업무 내용 <span class="muted" style="font-weight:normal">(교수님과 학생 모두 수정할 수 있습니다)</span></h3>
-    ${(isProf||st.status!=="승인")
-      ? `<textarea class="tnote" data-ts="${esc(st.task_updated_at||"")}" placeholder="이 단계에서 할 일, 준비물, 참고사항 등을 적어 주세요" style="min-height:90px">${esc(st.task_note||"")}</textarea>
-         <div class="row"><button class="s stask">업무 내용 저장</button><span class="muted tmeta">${st.task_updated_at?`마지막 수정: ${esc(st.task_updated_label||"")} · ${fmtDT(st.task_updated_at)}`:"아직 작성된 내용이 없습니다"}</span></div>`
-      : `<div class="item">${st.task_note?esc(st.task_note).replace(/\n/g,"<br>"):`<span class="muted">작성된 내용이 없습니다.</span>`}</div>
-         <div class="muted">승인이 끝난 단계는 교수님만 수정할 수 있습니다.${st.task_updated_at?` (마지막 수정: ${esc(st.task_updated_label||"")} · ${fmtDT(st.task_updated_at)})`:""}</div>`}
+    <h3>업무 내용</h3>
+    <div class="item">${st.task_note?esc(st.task_note).replace(/\n/g,"<br>"):`<span class="muted">작성된 내용이 없습니다.</span>`}</div>
+    <div class="muted">${st.task_updated_at?`마지막 수정: ${esc(st.task_updated_label||"")} · ${fmtDT(st.task_updated_at)}`:""}${canEdit?"":" 승인이 끝난 단계는 교수님만 수정할 수 있습니다."}</div>
     <h3>제출 파일</h3>
     ${subs.length? subs.map(x=>`<div class="item">v${x.round} · ${dlLink(x.storage_path, x.file_name, esc(x.file_name))} <span class="muted">${fmtDT(x.created_at)}</span>${x.note?`<div class="muted">${esc(x.note)}</div>`:""}</div>`).join(""):`<div class="muted">아직 제출된 파일이 없습니다.</div>`}
     <h3>교수 피드백</h3>
@@ -390,33 +405,63 @@ function stageCard(st, subs, fbs, isProf){
       : (st.status!=="승인"&&st.status!=="예정"? `<div style="margin-top:10px"><h3>파일 제출 / 수정본 재제출</h3><div class="row"><input type="file" class="subfile" accept=".hwp,.hwpx,.pdf,.docx,.zip"><input class="subnote" placeholder="메모(선택)" style="flex:1"><button class="p ssub">제출</button></div></div>`:"")}
    </div></details>`;
 }
+// 단계 설정 팝업: 명칭·기한·업무 내용을 한 번에 저장 (바뀐 항목만 서버에 보냄)
+function openStageSettings(st, isProf){
+  const d = document.createElement("dialog");
+  d.innerHTML = `<h2>${st.ord}단계 설정</h2><form method="dialog">
+    <label>단계 명칭</label><input id="g_n" maxlength="60" value="${esc(st.name)}">
+    <label>예상 기한</label><div class="row"><input type="date" id="g_d" value="${esc(st.due_date||"")}"><input id="g_l" placeholder="표시 라벨(예: 8월 초)" value="${esc(st.due_label||"")}" style="flex:1"></div>
+    <label>업무 내용 <span class="muted">(교수님과 학생 모두 수정할 수 있습니다)</span></label>
+    <textarea id="g_t" style="min-height:140px" placeholder="이 단계에서 할 일, 준비물, 참고사항 등을 적어 주세요">${esc(st.task_note||"")}</textarea>
+    <div class="muted" id="g_m">${st.task_updated_at?`마지막 수정: ${esc(st.task_updated_label||"")} · ${fmtDT(st.task_updated_at)}`:""}</div>
+    <div class="muted" style="margin-top:6px">저장하면 상대방(${isProf?"학생":"교수님"})에게 이메일 알림이 갑니다. 알림은 '알림 설정'에서 끌 수 있습니다.</div>
+    <div class="row" style="margin-top:14px"><button class="p" type="button" id="g_s">저장</button><button class="s" type="button" id="g_c">닫기</button></div></form>`;
+  document.body.appendChild(d); d.showModal();
+  const close = ()=>{ d.close(); d.remove(); };
+  d.querySelector("#g_c").onclick = ()=>{ close(); if(changed) render(); };
+  d.addEventListener("cancel", ()=>{ d.remove(); if(changed) render(); });
+  let changed = false;
+  let cur = { name: st.name, due: st.due_date||"", lbl: st.due_label||"", note: st.task_note||"", ts: st.task_updated_at||null };
+  d.querySelector("#g_s").onclick = async e=>{
+    const btn = e.target, v = id=>d.querySelector(id).value;
+    const name = v("#g_n").trim(), due = v("#g_d"), lbl = v("#g_l").trim(), note = v("#g_t");
+    if(!name){ alert("단계 명칭을 입력하세요."); return; }
+    btn.disabled = true;
+    try{
+      if(name !== cur.name){
+        const { error } = await sb.rpc("set_stage_name", { p_stage: st.id, p_name: name });
+        if(error) throw error; cur.name = name; changed = true;
+      }
+      if(due !== cur.due || lbl !== cur.lbl){
+        const { error } = await sb.rpc("set_stage_due", { p_stage: st.id, p_due: due||null, p_label: lbl||null });
+        if(error) throw error; cur.due = due; cur.lbl = lbl; changed = true;
+      }
+      if(note.trim() !== cur.note.trim()){
+        const { data, error } = await sb.rpc("set_stage_task", { p_stage: st.id, p_note: note, p_expected: cur.ts });
+        if(error) throw new Error(error.message+"\n작성하던 내용은 이 창에 그대로 남아 있습니다. 복사해 둔 뒤 닫고 새로고침해서 다시 저장하세요.");
+        cur.note = note; cur.ts = data; changed = true;
+      }
+    }catch(err){
+      btn.disabled = false;
+      alert("저장하지 못했습니다: "+(err.message||err)+(changed?"\n(앞 항목은 이미 저장되었습니다.)":""));
+      return;
+    }
+    close(); render();
+  };
+}
+// 승인 완료 단계는 한 묶음으로 접어서 보여 줌
+function stagesHtml(stages, subs, fbs, isProf){
+  const card = st=>stageCard(st, subs.filter(x=>x.stage_id===st.id), fbs.filter(x=>x.stage_id===st.id), isProf);
+  const done = stages.filter(x=>x.status==="승인"), rest = stages.filter(x=>x.status!=="승인");
+  const grp = done.length ? `<details class="donegrp" style="margin-bottom:10px"><summary style="cursor:pointer;padding:10px 4px"><b>✅ 승인 완료 ${done.length}개 단계</b> <span class="muted">(${done.map(x=>x.ord).join(", ")}단계 · 눌러서 펼치기)</span></summary>${done.map(card).join("")}</details>` : "";
+  return grp + rest.map(card).join("");
+}
 function bindStage(s, isProf){
   $app.querySelectorAll(".stage").forEach(el=>{
     const sid=el.dataset.stage, q=c=>el.querySelector(c);
     const on=(c,fn)=>{const b=q(c); if(b) b.onclick=async()=>{ b.disabled=true; try{await fn();}catch(e){alert("오류: "+(e.message||e));} b.disabled=false; render(); };};
-    // 업무 내용 저장: 실패해도 화면을 다시 그리지 않아 작성하던 글이 사라지지 않게 함
-    const rb = q(".srename");
-    if(rb) rb.onclick = async()=>{
-      const nm = q(".sname").value.trim();
-      if(!nm){ alert("단계 명칭을 입력하세요."); return; }
-      rb.disabled = true;
-      const { error } = await sb.rpc("set_stage_name", { p_stage: sid, p_name: nm });
-      rb.disabled = false;
-      if(error){ alert("저장하지 못했습니다: "+error.message); return; }
-      render();
-    };
-    const tb = q(".stask");
-    if(tb) tb.onclick = async()=>{
-      tb.disabled = true;
-      const area = q(".tnote");
-      const { data, error } = await sb.rpc("set_stage_task", { p_stage: sid, p_note: area.value, p_expected: area.dataset.ts || null });
-      tb.disabled = false;
-      if(error){ alert("저장하지 못했습니다: "+error.message+"\n작성하던 내용은 화면에 그대로 남아 있습니다. 내용을 복사해 둔 뒤 새로고침해서 다시 저장하세요."); return; }
-      area.dataset.ts = data;
-      q(".tmeta").textContent = `마지막 수정: ${me.role==="professor"?"교수님":(myStudent?.name||"나")} · ${fmtDT(new Date().toISOString())}`;
-      alert("저장했습니다.");
-    };
-    on(".sdue", async()=>{ const {error}=await sb.rpc("set_stage_due",{p_stage:sid,p_due:q(".due").value||null,p_label:q(".lbl").value||null}); if(error) throw error; });
+    const gb = q(".sset");
+    if(gb) gb.onclick = e=>{ e.preventDefault(); e.stopPropagation(); openStageSettings(STAGE_MAP[sid], isProf); };
     on(".sap", async()=>{ if(!confirm("이 단계를 승인하고 다음 단계로 넘길까요?")) throw new Error("취소됨"); const {error}=await sb.from("thesis_stages").update({status:"승인"}).eq("id",sid); if(error) throw error; });
     on(".sun", async()=>{ const {error}=await sb.from("thesis_stages").update({status:"진행중",completed_at:null}).eq("id",sid); if(error) throw error; });
     on(".sfb", async()=>{
@@ -466,7 +511,7 @@ async function renderStudent(){
    `<div class="card"><h2>${esc(s.name)} · ${esc(s.track)}</h2><div class="muted">${esc(s.thesis_title||"논문 제목 미정")}</div>
      <div style="margin-top:10px">진행 ${done}/10 ${cur?`· 현재 <b>${cur.ord}. ${esc(cur.name)}</b> ${badge(cur.status)}`:"· 전체 완료 🎓"}</div>
      <div style="background:#e8eaf3;border-radius:99px;height:8px;margin-top:8px"><div style="width:${done*10}%;background:var(--pri);height:8px;border-radius:99px"></div></div></div>
-    ${stages.map(st=>stageCard(st, subs.filter(x=>x.stage_id===st.id), fbs.filter(x=>x.stage_id===st.id), false)).join("")}
+    ${stagesHtml(stages, subs, fbs, false)}
     ${msgBox(msgs)}`);
   bindStage(s,false); bindMsg(s.id);
 }
