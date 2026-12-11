@@ -101,12 +101,21 @@ function render(){
     <p>${esc(me.email)} 계정은 아직 지도 학생으로 등록되지 않았습니다. 지도교수님께 이 구글 계정 주소로 등록을 요청하세요.</p></div>`);
   return renderStudent();
 }
-async function signedUrl(path, name){
-  const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(path, 120, { download: name });
-  if(error){ alert("파일을 열 수 없습니다: "+error.message); return; }
-  window.open(data.signedUrl, "_blank");
+// 파일을 내려받아 원래 이름(한글 포함)으로 저장
+async function downloadFile(path, name){
+  const { data: blob, error } = await sb.storage.from(BUCKET).download(path);
+  if(error || !blob){ alert("파일을 열 수 없습니다: "+(error?.message||"")); return; }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name || "download";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 10000);
 }
-window.dl = (path, name) => signedUrl(path, name);
+document.addEventListener("click", e=>{
+  const a = e.target.closest && e.target.closest("a.dlk");
+  if(a){ e.preventDefault(); downloadFile(a.dataset.p, a.dataset.n); }
+});
+const dlLink = (path, name, label) => `<a href="#" class="dlk" data-p="${esc(path)}" data-n="${esc(name)}">${label}</a>`;
 async function uploadFile(studentId, stageKey, file){
   const ext = (file.name.match(/\.[A-Za-z0-9]+$/)||[""])[0];
   const path = `${studentId}/${stageKey}/${Date.now()}_${Math.random().toString(36).slice(2,8)}${ext}`;
@@ -262,9 +271,9 @@ function stageCard(st, subs, fbs, isProf){
    <div class="body">
     ${isProf?`<div class="row"><span class="muted">예상 기한</span><input type="date" class="due" value="${esc(st.due_date||"")}"><input class="lbl" placeholder="표시 라벨(예: 8월 초)" value="${esc(st.due_label||"")}"><button class="s sdue">일정 저장</button></div>`:""}
     <h3>제출 파일</h3>
-    ${subs.length? subs.map(x=>`<div class="item">v${x.round} · <a href="#" onclick="dl('${esc(x.storage_path)}','${esc(x.file_name).replace(/'/g,"")}');return false">${esc(x.file_name)}</a> <span class="muted">${fmtDT(x.created_at)}</span>${x.note?`<div class="muted">${esc(x.note)}</div>`:""}</div>`).join(""):`<div class="muted">아직 제출된 파일이 없습니다.</div>`}
+    ${subs.length? subs.map(x=>`<div class="item">v${x.round} · ${dlLink(x.storage_path, x.file_name, esc(x.file_name))} <span class="muted">${fmtDT(x.created_at)}</span>${x.note?`<div class="muted">${esc(x.note)}</div>`:""}</div>`).join(""):`<div class="muted">아직 제출된 파일이 없습니다.</div>`}
     <h3>교수 피드백</h3>
-    ${fbs.length? fbs.map(x=>`<div class="item">${esc(x.body||"").replace(/\n/g,"<br>")}${x.storage_path?` <a href="#" onclick="dl('${esc(x.storage_path)}','${esc(x.file_name).replace(/'/g,"")}');return false">📎 ${esc(x.file_name)}</a>`:""} <span class="muted">${fmtDT(x.created_at)}</span></div>`).join(""):`<div class="muted">아직 피드백이 없습니다.</div>`}
+    ${fbs.length? fbs.map(x=>`<div class="item">${esc(x.body||"").replace(/\n/g,"<br>")}${x.storage_path?` ${dlLink(x.storage_path, x.file_name, "📎 "+esc(x.file_name))}`:""} <span class="muted">${fmtDT(x.created_at)}</span></div>`).join(""):`<div class="muted">아직 피드백이 없습니다.</div>`}
     ${isProf? `<div style="margin-top:10px"><textarea class="fbtext" placeholder="피드백 내용"></textarea>
         <div class="row"><input type="file" class="fbfile"><button class="p sfb">피드백 보내기</button>
         ${st.status!=="승인"?`<button class="ok sap">승인(OK) → 다음 단계</button>`:`<button class="s sun">승인 취소</button>`}</div></div>`
@@ -341,9 +350,27 @@ async function renderResources(){
      ${isProf?`<select id="rto"><option value="">전체 학생</option>${studs.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select>`:""}</div>
     <div class="row"><input id="ru" placeholder="링크(선택)" style="flex:1;min-width:180px"><input type="file" id="rf"><button class="p" id="radd">올리기</button></div></div>
    <div class="card"><h2>자료 목록</h2>${error?esc(error.message):""}
-    <table><tr><th>제목</th><th>태그</th><th>대상</th><th>일시</th></tr>
-    ${(res||[]).map(r=>`<tr><td>${r.storage_path?`<a href="#" onclick="dl('${esc(r.storage_path)}','${esc(r.file_name).replace(/'/g,"")}');return false">📎 ${esc(r.title)}</a>`:""}${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">🔗 ${esc(r.title)}</a>`:""}${!r.url&&!r.storage_path?esc(r.title):""}</td>
-      <td>${esc(r.tag||"")}</td><td>${r.student_id?esc(r.students?.name||""):"전체"}</td><td class="muted">${fmtDT(r.created_at)}</td></tr>`).join("")||`<tr><td colspan=4 class="muted">자료가 없습니다.</td></tr>`}</table></div>`);
+    <table><tr><th>제목</th><th>태그</th><th>대상</th><th>일시</th><th></th></tr>
+    ${(res||[]).map(r=>`<tr><td>${r.storage_path?dlLink(r.storage_path, r.file_name||r.title, "📎 "+esc(r.title)):""}${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">🔗 ${esc(r.title)}</a>`:""}${!r.url&&!r.storage_path?esc(r.title):""}</td>
+      <td>${esc(r.tag||"")}</td><td>${r.student_id?esc(r.students?.name||""):"전체"}</td><td class="muted">${fmtDT(r.created_at)}</td>
+      <td>${isProf||r.created_by===me.id?`<button class="s rdel" data-id="${r.id}" style="color:var(--bad)">삭제</button>`:""}</td></tr>`).join("")||`<tr><td colspan=5 class="muted">자료가 없습니다.</td></tr>`}</table></div>`);
+  $app.querySelectorAll(".rdel").forEach(b=>b.onclick=async()=>{
+    const r=(res||[]).find(x=>x.id===b.dataset.id); if(!r) return;
+    if(!confirm(`"${r.title}" 자료를 삭제할까요? 되돌릴 수 없습니다.`)) return;
+    b.disabled=true;
+    try{
+      if(r.storage_path){
+        const { data, error } = await sb.storage.from(BUCKET).remove([r.storage_path]);
+        if(error) throw error;
+        // 교수는 이미 사라진 파일이어도 목록 항목을 정리할 수 있게 허용
+        if((!data || !data.length) && !isProf) throw new Error("파일을 삭제할 권한이 없거나 이미 삭제된 파일입니다.");
+      }
+      const { data: del, error: e2 } = await sb.from("resources").delete().eq("id", r.id).select("id");
+      if(e2) throw e2;
+      if(!del || !del.length) throw new Error("자료를 삭제할 권한이 없습니다.");
+    }catch(err){ alert("삭제 실패: "+(err.message||err)); }
+    render();
+  });
   document.getElementById("radd").onclick=async e=>{
     const b=e.target; b.disabled=true;
     try{
